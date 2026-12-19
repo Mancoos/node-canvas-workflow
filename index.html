@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>节点画布工作流编辑器</title>
+<style>
+  :root{
+    --bg:#111318; --panel:#1a1d24; --panel2:#22262f; --border:#333947;
+    --text:#e8eaf0; --muted:#9aa3b2; --accent:#6c8cff; --danger:#ff6b6b;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden}
+  body{font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column}
+  header{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:8px;padding:0 14px;background:var(--panel);border-bottom:1px solid var(--border);z-index:10;flex-wrap:wrap}
+  header h1{font-size:15px;font-weight:600;margin-right:10px;white-space:nowrap}
+  button,select{background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;font-size:13px;cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  .sep{width:1px;height:22px;background:var(--border);margin:0 4px}
+  #zoomLabel{font-size:12px;color:var(--muted);min-width:44px;text-align:center}
+  #viewport{flex:1;position:relative;overflow:hidden;cursor:grab;
+    background-image:radial-gradient(circle,#2a2f3a 1px,transparent 1px);background-size:24px 24px}
+  #viewport.panning{cursor:grabbing}
+  #world{position:absolute;left:0;top:0;width:0;height:0;transform-origin:0 0}
+  #edges{position:absolute;left:-5000px;top:-5000px;width:10000px;height:10000px;overflow:visible;pointer-events:none}
+  #edges path.edge{fill:none;stroke:#7d8aa5;stroke-width:2;pointer-events:stroke;cursor:pointer}
+  #edges path.edge:hover{stroke:var(--accent)}
+  #edges path.edge.selected{stroke:var(--accent);stroke-width:3}
+  #edges path.temp{fill:none;stroke:var(--accent);stroke-width:2;stroke-dasharray:6 4}
+  .node{position:absolute;width:190px;height:96px;background:var(--panel);border:1.5px solid var(--border);
+    border-radius:10px;padding:10px 14px;cursor:move;user-select:none;box-shadow:0 4px 16px rgba(0,0,0,.35)}
+  .node.selected{border-color:var(--accent);box-shadow:0 0 0 2px rgba(108,140,255,.35)}
+  .node .bar{position:absolute;left:0;top:0;bottom:0;width:5px;border-radius:10px 0 0 10px}
+  .node .type{font-size:11px;color:var(--muted);letter-spacing:.5px}
+  .node .title{font-size:15px;font-weight:600;margin:3px 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .node .desc{font-size:12px;color:var(--muted);line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .port{position:absolute;top:50%;width:14px;height:14px;margin-top:-7px;border-radius:50%;
+    background:var(--panel2);border:2px solid #7d8aa5;cursor:crosshair;z-index:2}
+  .port:hover{border-color:var(--accent);background:var(--accent)}
+  .port.in{left:-8px}.port.out{right:-8px}
+  #box{position:absolute;border:1px solid var(--accent);background:rgba(108,140,255,.12);display:none;pointer-events:none;z-index:5}
+  footer{flex:0 0 30px;display:flex;align-items:center;padding:0 14px;font-size:12px;color:var(--muted);
+    background:var(--panel);border-top:1px solid var(--border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #toast{position:fixed;left:50%;bottom:48px;transform:translateX(-50%);background:var(--panel2);
+    border:1px solid var(--border);border-radius:8px;padding:10px 16px;font-size:13px;max-width:80vw;
+    display:none;z-index:20;box-shadow:0 6px 24px rgba(0,0,0,.4)}
+</style>
+</head>
+<body>
+<header>
+  <h1>节点画布工作流编辑器</h1>
+  <select id="nodeType" title="节点类型">
+    <option value="脚本">脚本</option><option value="智能体">智能体</option>
+    <option value="图像">图像</option><option value="视频">视频</option>
+    <option value="质检">质检</option><option value="输出">输出</option>
+  </select>
+  <button id="addBtn">＋ 添加节点</button>
+  <button id="delBtn">删除选中</button>
+  <div class="sep"></div>
+  <button id="undoBtn">↩ 撤销</button>
+  <button id="redoBtn">↪ 重做</button>
+  <div class="sep"></div>
+  <button id="exportBtn">导出 JSON</button>
+  <button id="importBtn">导入 JSON</button>
+  <input type="file" id="fileInput" accept=".json,application/json" hidden>
+  <button id="runBtn">▶ 执行顺序</button>
+  <button id="fitBtn">显示全部</button>
+  <span id="zoomLabel">100%</span>
+</header>
+
+<div id="viewport">
+  <div id="world">
+    <svg id="edges" viewBox="-5000 -5000 10000 10000"></svg>
+    <div id="nodes"></div>
+  </div>
+  <div id="box"></div>
+</div>
+
+<footer>拖空白处平移 · 滚轮缩放 · Shift+拖空白框选 · Shift+点击多选 · 从节点右侧圆点拖到另一节点连线 · 双击节点重命名 · Delete 删除 · Ctrl+Z / Ctrl+Shift+Z 撤销重做</footer>
+<div id="toast"></div>
+
+<script>
+"use strict";
+/* ============ 常量与状态 ============ */
+var NODE_W = 190, NODE_H = 96;
+var COLORS = { "脚本":"#f0b35e", "智能体":"#6c8cff", "图像":"#4cc9a7",
+               "视频":"#c97bf0", "质检":"#f06b6b", "输出":"#5ec8f0" };
+
+var state = {
+  nodes: [], edges: [],
+  view: { x: 60, y: 60, k: 1 },   // 视口变换：screen = world * k + (x, y)
+  selected: new Set(),              // 选中的节点 id
+  selectedEdge: null
+};
+var undoStack = [], redoStack = [];
+var uid = 1;
+function nextId(p){ return p + (uid++) + "_" + Date.now().toString(36); }
+
+var viewport = document.getElementById("viewport");
+var worldEl  = document.getElementById("world");
+var nodesEl  = document.getElementById("nodes");
+var edgesEl  = document.getElementById("edges");
+var boxEl    = document.getElementById("box");
+
+/* ============ 坐标变换 ============ */
+// 屏幕坐标（相对视口） -> 世界坐标
+function screenToWorld(sx, sy){
+  return { x: (sx - state.view.x) / state.view.k,
+           y: (sy - state.view.y) / state.view.k };
+}
+function eventPos(e){
+  var r = viewport.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+
+/* ============ 历史（撤销 / 重做） ============ */
+function snapshot(){ return JSON.stringify({ nodes: state.nodes, edges: state.edges }); }
+function pushHistory(){
+  undoStack.push(snapshot());
+  if (undoStack.length > 100) undoStack.shift();
+  redoStack = [];
+  updateButtons();
+}
+function restore(json){
+  var d = JSON.parse(json);
+  state.nodes = d.nodes; state.edges = d.edges;
+  state.selected.clear(); state.selectedEdge = null;
+  render();
+}
+function undo(){
+  if (!undoStack.length) return;
+  redoStack.push(snapshot());
+  restore(undoStack.pop()); updateButtons();
+}
+function redo(){
+  if (!redoStack.length) return;
+  undoStack.push(snapshot());
+  restore(redoStack.pop()); updateButtons();
+}
+function updateButtons(){
+  document.getElementById("undoBtn").disabled = !undoStack.length;
+  document.getElementById("redoBtn").disabled = !redoStack.length;
+}
+
+/* ============ 渲染 ============ */
+function nodeById(id){ return state.nodes.find(function(n){ return n.id === id; }); }
+function portPos(n, side){
+  return { x: side === "out" ? n.x + NODE_W : n.x, y: n.y + NODE_H / 2 };
+}
+// 三次贝塞尔：控制点沿水平方向伸出，距离随水平间距自适应
+function bezier(a, b){
+  var d = Math.max(40, Math.abs(b.x - a.x) / 2);
+  return "M " + a.x + " " + a.y +
+         " C " + (a.x + d) + " " + a.y + ", " + (b.x - d) + " " + b.y +
+         ", " + b.x + " " + b.y;
+}
+function render(){
+  worldEl.style.transform =
+    "translate(" + state.view.x + "px," + state.view.y + "px) scale(" + state.view.k + ")";
+  viewport.style.backgroundPosition = state.view.x + "px " + state.view.y + "px";
+  viewport.style.backgroundSize = (24 * state.view.k) + "px " + (24 * state.view.k) + "px";
+  document.getElementById("zoomLabel").textContent = Math.round(state.view.k * 100) + "%";
+
+  // 节点（DOM）
+  nodesEl.innerHTML = "";
+  state.nodes.forEach(function(n){
+    var el = document.createElement("div");
+    el.className = "node" + (state.selected.has(n.id) ? " selected" : "");
+    el.dataset.id = n.id;
+    el.style.left = n.x + "px"; el.style.top = n.y + "px";
+    var bar = document.createElement("div"); bar.className = "bar";
+    bar.style.background = COLORS[n.type] || "#7d8aa5";
+    var type = document.createElement("div"); type.className = "type"; type.textContent = n.type;
+    var title = document.createElement("div"); title.className = "title"; title.textContent = n.title;
+    var desc = document.createElement("div"); desc.className = "desc"; desc.textContent = n.desc || "";
+    var pin = document.createElement("div"); pin.className = "port in"; pin.dataset.port = "in";
+    var pout = document.createElement("div"); pout.className = "port out"; pout.dataset.port = "out";
+    [bar, type, title, desc, pin, pout].forEach(function(c){ el.appendChild(c); });
+    nodesEl.appendChild(el);
+  });
+
+  // 连线（SVG）
+  edgesEl.innerHTML = "";
+  state.edges.forEach(function(e){
+    var a = nodeById(e.from), b = nodeById(e.to);
+    if (!a || !b) return;
+    var p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", bezier(portPos(a, "out"), portPos(b, "in")));
+    p.setAttribute("class", "edge" + (state.selectedEdge === e.id ? " selected" : ""));
+    p.dataset.id = e.id;
+    edgesEl.appendChild(p);
+  });
+  if (drag && drag.kind === "link"){
+    var t = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    t.setAttribute("d", bezier(drag.fromPos, drag.cur));
+    t.setAttribute("class", "temp");
+    edgesEl.appendChild(t);
+  }
+}
+
+/* ============ 交互：平移 / 框选 / 拖节点 / 连线 ============ */
+var drag = null;
+
+viewport.addEventListener("mousedown", function(e){
+  if (e.button !== 0 && e.button !== 1) return;
+  var pos = eventPos(e);
+  var portEl = e.target.closest ? e.target.closest(".port") : null;
+  var nodeEl = e.target.closest ? e.target.closest(".node") : null;
+  var edgeEl = e.target.classList && e.target.classList.contains("edge") ? e.target : null;
+
+  if (portEl && nodeEl && portEl.dataset.port === "out"){
+    var n = nodeById(nodeEl.dataset.id);
+    drag = { kind:"link", from:n.id, fromPos:portPos(n,"out"),
+             cur:screenToWorld(pos.x, pos.y) };
+  } else if (nodeEl){
+    var id = nodeEl.dataset.id;
+    if (e.shiftKey){
+      state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id);
+    } else if (!state.selected.has(id)){
+      state.selected = new Set([id]);
+    }
+    state.selectedEdge = null;
+    var starts = {};
+    state.selected.forEach(function(sid){
+      var sn = nodeById(sid); if (sn) starts[sid] = { x: sn.x, y: sn.y };
+    });
+    drag = { kind:"node", start:pos, starts:starts, moved:false, historyPushed:false };
+    render();
+  } else if (edgeEl){
+    state.selectedEdge = edgeEl.dataset.id;
+    if (!e.shiftKey) state.selected.clear();
+    render();
+  } else if (e.shiftKey){
+    drag = { kind:"box", start:pos, cur:pos };
+    boxEl.style.display = "block";
+  } else {
+    drag = { kind:"pan", start:pos, view:{ x:state.view.x, y:state.view.y }, moved:false };
+    viewport.classList.add("panning");
+  }
+  e.preventDefault();
+});
+
+window.addEventListener("mousemove", function(e){
+  if (!drag) return;
+  var pos = eventPos(e);
+  if (drag.kind === "pan"){
+    if (Math.abs(pos.x-drag.start.x) + Math.abs(pos.y-drag.start.y) > 3) drag.moved = true;
+    state.view.x = drag.view.x + (pos.x - drag.start.x);
+    state.view.y = drag.view.y + (pos.y - drag.start.y);
+    render();
+  } else if (drag.kind === "node"){
+    var dx = (pos.x - drag.start.x) / state.view.k;
+    var dy = (pos.y - drag.start.y) / state.view.k;
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 2){
+      drag.moved = true; pushHistory(); drag.historyPushed = true;
+    }
+    if (drag.moved){
+      Object.keys(drag.starts).forEach(function(id){
+        var n = nodeById(id);
+        if (n){ n.x = drag.starts[id].x + dx; n.y = drag.starts[id].y + dy; }
+      });
+      render();
+    }
+  } else if (drag.kind === "link"){
+    drag.cur = screenToWorld(pos.x, pos.y);
+    render();
+  } else if (drag.kind === "box"){
+    drag.cur = pos;
+    var x = Math.min(drag.start.x, pos.x), y = Math.min(drag.start.y, pos.y);
+    boxEl.style.left = x + "px"; boxEl.style.top = y + "px";
+    boxEl.style.width = Math.abs(pos.x - drag.start.x) + "px";
+    boxEl.style.height = Math.abs(pos.y - drag.start.y) + "px";
+  }
+});
+
+window.addEventListener("mouseup", function(e){
+  if (!drag) return;
+  var pos = eventPos(e);
+  if (drag.kind === "pan"){
+    viewport.classList.remove("panning");
+    if (!drag.moved){ state.selected.clear(); state.selectedEdge = null; render(); }
+  } else if (drag.kind === "link"){
+    // 落点命中：找包含该世界坐标（略放宽）的目标节点
+    var w = screenToWorld(pos.x, pos.y);
+    var target = state.nodes.find(function(n){
+      return n.id !== drag.from &&
+             w.x >= n.x - 12 && w.x <= n.x + NODE_W + 12 &&
+             w.y >= n.y - 8  && w.y <= n.y + NODE_H + 8;
+    });
+    if (target){
+      var dup = state.edges.some(function(ed){ return ed.from === drag.from && ed.to === target.id; });
+      if (!dup && !wouldCycle(drag.from, target.id)){
+        pushHistory();
+        state.edges.push({ id: nextId("e"), from: drag.from, to: target.id });
+      } else {
+        toast(dup ? "这条连线已存在" : "不能连线：会形成环，工作流必须是 DAG");
+      }
+    }
+    drag = null; render(); return;
+  } else if (drag.kind === "box"){
+    var a = screenToWorld(Math.min(drag.start.x,drag.cur.x), Math.min(drag.start.y,drag.cur.y));
+    var b = screenToWorld(Math.max(drag.start.x,drag.cur.x), Math.max(drag.start.y,drag.cur.y));
+    state.selected = new Set(state.nodes.filter(function(n){
+      return n.x + NODE_W >= a.x && n.x <= b.x && n.y + NODE_H >= a.y && n.y <= b.y;
+    }).map(function(n){ return n.id; }));
+    boxEl.style.display = "none";
+    render();
+  }
+  drag = null;
+});
+
+// 滚轮以光标为锚点缩放：缩放前后光标下的世界坐标不变
+viewport.addEventListener("wheel", function(e){
+  e.preventDefault();
+  var pos = eventPos(e);
+  var before = screenToWorld(pos.x, pos.y);
+  var k = Math.min(2.5, Math.max(0.15, state.view.k * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
+  state.view.k = k;
+  state.view.x = pos.x - before.x * k;
+  state.view.y = pos.y - before.y * k;
+  render();
+}, { passive: false });
+
+viewport.addEventListener("dblclick", function(e){
+  var nodeEl = e.target.closest ? e.target.closest(".node") : null;
+  if (!nodeEl) return;
+  var n = nodeById(nodeEl.dataset.id);
+  var name = prompt("节点名称", n.title);
+  if (name === null || !name.trim()) return;
+  pushHistory(); n.title = name.trim(); render();
+});
+
+/* ============ DAG：环检测与拓扑排序（Kahn） ============ */
+function wouldCycle(from, to){
+  // 若 to 已能到达 from，再加 from->to 就成环
+  var stack = [to], seen = new Set();
+  while (stack.length){
+    var cur = stack.pop();
+    if (cur === from) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    state.edges.forEach(function(e){ if (e.from === cur) stack.push(e.to); });
+  }
+  return false;
+}
+function topoSort(){
+  var indeg = {}, order = [];
+  state.nodes.forEach(function(n){ indeg[n.id] = 0; });
+  state.edges.forEach(function(e){ if (e.to in indeg) indeg[e.to]++; });
+  var queue = state.nodes.filter(function(n){ return indeg[n.id] === 0; }).map(function(n){ return n.id; });
+  while (queue.length){
+    var id = queue.shift(); order.push(id);
+    state.edges.forEach(function(e){
+      if (e.from === id && --indeg[e.to] === 0) queue.push(e.to);
+    });
+  }
+  return order.length === state.nodes.length ? order : null; // null = 有环
+}
+
+/* ============ 增删 / 导入导出 / 工具栏 ============ */
+function addNode(){
+  var type = document.getElementById("nodeType").value;
+  var r = viewport.getBoundingClientRect();
+  var c = screenToWorld(r.width / 2, r.height / 2);
+  pushHistory();
+  var n = { id: nextId("n"), type: type, title: "新" + type + "节点", desc: "双击重命名",
+            x: c.x - NODE_W/2 + (Math.random()*60-30), y: c.y - NODE_H/2 + (Math.random()*60-30) };
+  state.nodes.push(n);
+  state.selected = new Set([n.id]);
+  render();
+}
+function deleteSelected(){
+  if (!state.selected.size && !state.selectedEdge) return;
+  pushHistory();
+  state.nodes = state.nodes.filter(function(n){ return !state.selected.has(n.id); });
+  state.edges = state.edges.filter(function(e){
+    return e.id !== state.selectedEdge && !state.selected.has(e.from) && !state.selected.has(e.to);
+  });
+  state.selected.clear(); state.selectedEdge = null;
+  render();
+}
+function fitAll(){
+  if (!state.nodes.length) return;
+  var minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  state.nodes.forEach(function(n){
+    minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + NODE_W); maxY = Math.max(maxY, n.y + NODE_H);
+  });
+  var r = viewport.getBoundingClientRect(), pad = 50;
+  state.view.k = Math.min(1.2, Math.max(0.15,
+    Math.min((r.width - pad*2) / (maxX - minX), (r.height - pad*2) / (maxY - minY))));
+  state.view.x = (r.width  - (maxX - minX) * state.view.k) / 2 - minX * state.view.k;
+  state.view.y = (r.height - (maxY - minY) * state.view.k) / 2 - minY * state.view.k;
+  render();
+}
+function exportJSON(){
+  var data = JSON.stringify({ version: 1, nodes: state.nodes, edges: state.edges }, null, 2);
+  var a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+  a.download = "workflow.json"; a.click();
+  URL.revokeObjectURL(a.href);
+}
+function importJSON(file){
+  file.text().then(function(text){
+    var d = JSON.parse(text);
+    if (!Array.isArray(d.nodes) || !Array.isArray(d.edges)) throw new Error("格式不对");
+    var ids = new Set(d.nodes.map(function(n){ return n.id; }));
+    pushHistory();
+    state.nodes = d.nodes.map(function(n){
+      return { id:String(n.id), type:n.type||"脚本", title:n.title||"未命名",
+               desc:n.desc||"", x:+n.x||0, y:+n.y||0 };
+    });
+    state.edges = d.edges.filter(function(e){ return ids.has(e.from) && ids.has(e.to); })
+                         .map(function(e){ return { id:String(e.id||nextId("e")), from:e.from, to:e.to }; });
+    state.selected.clear(); state.selectedEdge = null;
+    fitAll(); toast("导入成功：" + state.nodes.length + " 个节点，" + state.edges.length + " 条连线");
+  }).catch(function(err){ toast("导入失败：" + err.message); });
+}
+var toastTimer = null;
+function toast(msg){
+  var t = document.getElementById("toast");
+  t.textContent = msg; t.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function(){ t.style.display = "none"; }, 3600);
+}
+
+document.getElementById("addBtn").onclick = addNode;
+document.getElementById("delBtn").onclick = deleteSelected;
+document.getElementById("undoBtn").onclick = undo;
+document.getElementById("redoBtn").onclick = redo;
+document.getElementById("fitBtn").onclick = fitAll;
+document.getElementById("exportBtn").onclick = exportJSON;
+document.getElementById("importBtn").onclick = function(){ document.getElementById("fileInput").click(); };
+document.getElementById("fileInput").onchange = function(e){
+  if (e.target.files[0]) importJSON(e.target.files[0]);
+  e.target.value = "";
+};
+document.getElementById("runBtn").onclick = function(){
+  var order = topoSort();
+  toast(order ? "执行顺序：" + order.map(function(id){ return nodeById(id).title; }).join(" → ")
+              : "图中有环，无法执行");
+};
+window.addEventListener("keydown", function(e){
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z"){
+    e.preventDefault(); e.shiftKey ? redo() : undo();
+  } else if (e.key === "Delete" || e.key === "Backspace"){
+    if (!/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) deleteSelected();
+  }
+});
+
+/* ============ 预置：AI 视频工作流 ============ */
+(function preset(){
+  function n(id, type, title, desc, x, y){
+    state.nodes.push({ id:id, type:type, title:title, desc:desc, x:x, y:y });
+  }
+  function e(from, to){ state.edges.push({ id: from + "-" + to, from: from, to: to }); }
+  n("script",    "脚本",   "剧本",     "故事梗概、台词与时长规划",        0,   190);
+  n("board",     "智能体", "分镜智能体","拆镜头：景别、运镜、时长、提示词", 280, 190);
+  n("character", "图像",   "角色图",   "约束型角色参考图，锁定脸与服装",   560, 60);
+  n("scene",     "图像",   "场景图",   "场景首帧，锁定构图与光线",         560, 320);
+  n("video",     "视频",   "视频生成", "首帧 + 单人参考图，图生视频",      840, 190);
+  n("qc",        "质检",   "质检",     "一致性、手部、眼神与闪烁检查",     1120,190);
+  n("final",     "输出",   "成片",     "拼接、转场、字幕与导出",           1400,190);
+  e("script","board"); e("board","character"); e("board","scene");
+  e("character","video"); e("scene","video");
+  e("video","qc"); e("qc","final");
+  render(); fitAll(); updateButtons();
+})();
+</script>
+</body>
+</html>
